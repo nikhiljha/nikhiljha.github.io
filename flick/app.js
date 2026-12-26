@@ -57,6 +57,7 @@ let currentMissPersisted = false;
 let isComposing = false;
 let anchor = '';
 let prevVal = '';
+let suppressNextCompositionEnd = false;
 let flashTimer = null;
 let activeView = 'practice';
 let selectedHeatmapChar = null;
@@ -144,6 +145,7 @@ function resetInputAndStage() {
   anchor = '';
   prevVal = '';
   isComposing = false;
+  suppressNextCompositionEnd = false;
   els.speedPop.textContent = '';
 }
 
@@ -258,17 +260,27 @@ function flashStage(cls) {
 }
 
 // --- iOS-safe IME input handler ---
+function clearInputNow() {
+  if (isComposing) {
+    suppressNextCompositionEnd = true;
+  }
+  els.kanaInput.value = '';
+  anchor = '';
+  prevVal = '';
+}
+
 function clearInputIfSafe() {
   if (!isComposing) {
-    els.kanaInput.value = '';
-    anchor = '';
-    prevVal = '';
+    clearInputNow();
   }
 }
 
 function handleInput() {
   if (!currentTarget) return;
   const val = els.kanaInput.value;
+  if (val.length > 0) {
+    suppressNextCompositionEnd = false;
+  }
 
   // 1. Backspace / deletion: never re-trigger miss flash, clear stale feedback
   if (val.length < prevVal.length && prevVal.startsWith(val)) {
@@ -303,11 +315,9 @@ function handleInput() {
 
   // 3. Kanji candidate conversion or non-prefix replacement of anchor
   if (!val.startsWith(anchor)) {
-    anchor = val;
-    prevVal = val;
     clearStageFeedback();
     renderPrompt();
-    clearInputIfSafe();
+    clearInputNow();
     return;
   }
 
@@ -337,6 +347,7 @@ function handleInput() {
   // Process all newly added/mutated characters in order (handles coalesced multi-char input like "るを")
   const baseAnchor = anchor;
   let consumedUpTo = 0;
+  let matchedAny = false;
 
   for (let i = diffIdx; i < chars.length; i++) {
     const ch = chars[i];
@@ -365,6 +376,7 @@ function handleInput() {
       els.speedPop.textContent = `${ms}ms`;
       flashStage('flash-ok');
       consumedUpTo = i + 1;
+      matchedAny = true;
       nextPrompt();
       renderHud();
       continue;
@@ -398,6 +410,13 @@ function handleInput() {
     renderPrompt(`<span class="typed-feedback miss">「${ch}」</span>${hint}`);
   }
 
+  // Clear the input box immediately whenever the entire buffer was consumed on a match
+  // so iOS Safari never accumulates a long composing string or triggers toggle-cycling/kanji rewrites.
+  if (matchedAny && consumedUpTo === chars.length) {
+    clearInputNow();
+    return;
+  }
+
   if (consumedUpTo > 0) {
     anchor = baseAnchor + chars.slice(0, consumedUpTo).join('');
   }
@@ -405,22 +424,28 @@ function handleInput() {
 
   // Keep non-composing input clean (and clear committed wrong/kanji chars)
   if (!isComposing && els.kanaInput.value === anchor) {
-    clearInputIfSafe();
+    clearInputNow();
   }
 }
 
 els.kanaInput.addEventListener('compositionstart', () => {
   isComposing = true;
+  suppressNextCompositionEnd = false;
 });
 
 els.kanaInput.addEventListener('compositionend', () => {
   isComposing = false;
+  if (suppressNextCompositionEnd) {
+    suppressNextCompositionEnd = false;
+    clearInputNow();
+    return;
+  }
   // Only re-run handleInput if the committed text actually changed since the last input event
   if (els.kanaInput.value !== prevVal) {
     handleInput();
   }
   // Always clear input once composition commits so wrong chars or kanji never stay stuck
-  clearInputIfSafe();
+  clearInputNow();
 });
 
 els.kanaInput.addEventListener('input', handleInput);

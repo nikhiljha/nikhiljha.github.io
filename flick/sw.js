@@ -1,4 +1,4 @@
-const CACHE_NAME = 'flick-kana-v2';
+const CACHE_NAME = 'flick-kana-v3';
 const ASSETS = [
   './',
   './index.html',
