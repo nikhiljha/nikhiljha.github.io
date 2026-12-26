@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>Flick Kana</title>
+  <meta name="description" content="Offline Japanese 12-key flick keyboard hiragana practice with speed and accuracy tracking.">
+  <meta name="theme-color" content="#111113">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Flick Kana">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">あ</span>
+        <span>Flick Kana</span>
+        <span id="offline-pill" class="offline-pill">● Offline</span>
+      </div>
+      <nav class="nav-tabs" aria-label="Views">
+        <button class="nav-tab active" data-view="practice" type="button">Practice</button>
+        <button class="nav-tab" data-view="stats" type="button">Stats</button>
+      </nav>
+    </header>
+
+    <!-- PRACTICE VIEW -->
+    <main id="view-practice" class="view practice-view active">
+      <div id="filter-strip" class="filter-strip" aria-label="Character sets"></div>
+
+      <section class="live-hud" aria-label="Session metrics">
+        <div class="hud-stat">
+          <div id="hud-kpm" class="hud-val">—</div>
+          <div class="hud-label">Kana/min</div>
+        </div>
+        <div class="hud-stat">
+          <div id="hud-acc" class="hud-val">—</div>
+          <div class="hud-label">Accuracy</div>
+        </div>
+        <div class="hud-stat">
+          <div id="hud-streak" class="hud-val">0</div>
+          <div class="hud-label">Streak</div>
+        </div>
+      </section>
+
+      <section id="stage" class="stage" aria-live="polite">
+        <div class="stage-meta">
+          <span id="cat-badge" class="cat-badge">Basic</span>
+          <span id="speed-pop" class="speed-pop"></span>
+        </div>
+
+        <div class="queue-row">
+          <div id="target-kana" class="target-kana">あ</div>
+          <div id="upcoming-kana" class="upcoming-kana" aria-hidden="true"></div>
+        </div>
+
+        <div id="sub-info" class="sub-info"></div>
+      </section>
+
+      <div class="input-row">
+        <input
+          id="kana-input"
+          class="kana-input"
+          type="text"
+          lang="ja"
+          inputmode="text"
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="off"
+          spellcheck="false"
+          enterkeyhint="next"
+          placeholder="Tap here & flick"
+          aria-label="Type the shown hiragana"
+        >
+        <button id="hint-toggle" class="icon-btn" type="button" title="Toggle flick hint">Hint</button>
+        <button id="skip-btn" class="icon-btn" type="button" title="Skip kana">Skip</button>
+      </div>
+
+      <div id="install-tip" class="install-tip">
+        iPhone Safari: Share → Add to Home Screen for offline mode
+      </div>
+    </main>
+
+    <!-- STATS VIEW -->
+    <section id="view-stats" class="view stats-view" aria-label="Progress and statistics">
+      <div class="card">
+        <h2 class="card-title">Overview <span id="stats-days" class="card-sub"></span></h2>
+        <div id="kpi-grid" class="kpi-grid"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Speed &amp; Accuracy Trend <span class="card-sub">per 20 kana</span></h2>
+        <div id="trend-chart" class="chart-wrap"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">By Character Group <span class="card-sub">avg speed &amp; accuracy</span></h2>
+        <div id="cat-breakdown" class="cat-list"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Slowest / Weakest Kana <span class="card-sub">focus targets</span></h2>
+        <div id="weak-list" class="weak-list"></div>
+        <button id="drill-weak-btn" class="primary-btn" type="button">Drill Weakest Kana</button>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Kana Mastery Map <span class="card-sub">tap a tile for details</span></h2>
+        <div class="heatmap-legend">
+          <span><span class="legend-dot" style="background:#34d399"></span>Fast (&lt;950ms)</span>
+          <span><span class="legend-dot" style="background:#60a5fa"></span>Good</span>
+          <span><span class="legend-dot" style="background:#fbbf24"></span>Learning</span>
+          <span><span class="legend-dot" style="background:#f87171"></span>Slow</span>
+          <span><span class="legend-dot" style="background:#323238"></span>Unseen</span>
+        </div>
+        <div id="heatmap-grid" class="heatmap-grid"></div>
+        <div id="hm-detail" class="hm-detail"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Data</h2>
+        <div class="danger-row">
+          <button id="export-btn" class="secondary-btn" type="button">Copy Stats JSON</button>
+          <button id="reset-btn" class="secondary-btn danger" type="button">Reset Stats</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
