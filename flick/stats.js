@@ -1,6 +1,6 @@
 // Local offline stats engine (localStorage) for Flick Kana PWA.
 
-const STORAGE_KEY = 'flick_kana_stats_v1';
+export const STORAGE_KEY = 'flick_kana_stats_v1';
 const BLOCK_SIZE = 20;
 const MAX_BLOCKS = 500;
 const MAX_REACTION_MS = 8000; // Clamp pauses (e.g., setting phone down)
@@ -71,14 +71,47 @@ export function clampMs(ms) {
   return Math.round(ms);
 }
 
-export function recordResult(state, char, elapsedMs, hadMiss) {
+export function getMeanMs(entry) {
+  if (!entry || !entry.hits) return 0;
+  return Math.round(entry.totalMs / entry.hits);
+}
+
+// Persist a miss and streak reset immediately so reload or Skip never loses it.
+export function recordMiss(state, char) {
+  const now = Date.now();
+  const day = todayKey();
+
+  state.totalMisses += 1;
+  state.currentStreak = 0;
+
+  const entry = state.perKana[char] || {
+    hits: 0,
+    misses: 0,
+    totalMs: 0,
+    ewmaMs: 0,
+    bestMs: 0,
+    lastSeen: now,
+  };
+  entry.misses += 1;
+  entry.lastSeen = now;
+  state.perKana[char] = entry;
+
+  const d = state.daily[day] || { hits: 0, misses: 0, totalMs: 0 };
+  d.misses += 1;
+  state.daily[day] = d;
+
+  state.pendingBlock.misses += 1;
+  saveState(state);
+}
+
+export function recordResult(state, char, elapsedMs, hadMiss, missAlreadyRecorded = false) {
   const ms = clampMs(elapsedMs);
   const now = Date.now();
   const day = todayKey();
 
   state.totalCorrect += 1;
   if (hadMiss) {
-    state.totalMisses += 1;
+    if (!missAlreadyRecorded) state.totalMisses += 1;
     state.currentStreak = 0;
   } else {
     state.currentStreak += 1;
@@ -97,31 +130,31 @@ export function recordResult(state, char, elapsedMs, hadMiss) {
     lastSeen: now,
   };
   entry.hits += 1;
-  if (hadMiss) entry.misses += 1;
+  if (hadMiss && !missAlreadyRecorded) entry.misses += 1;
   entry.totalMs += ms;
-  entry.ewmaMs = entry.hits === 1 ? ms : Math.round(entry.ewmaMs * 0.7 + ms * 0.3);
-  if (ms < entry.bestMs) entry.bestMs = ms;
+  entry.ewmaMs = entry.hits === 1 || !entry.ewmaMs ? ms : Math.round(entry.ewmaMs * 0.7 + ms * 0.3);
+  if (!entry.bestMs || ms < entry.bestMs) entry.bestMs = ms;
   entry.lastSeen = now;
   state.perKana[char] = entry;
 
   // Daily rollup
   const d = state.daily[day] || { hits: 0, misses: 0, totalMs: 0 };
   d.hits += 1;
-  if (hadMiss) d.misses += 1;
+  if (hadMiss && !missAlreadyRecorded) d.misses += 1;
   d.totalMs += ms;
   state.daily[day] = d;
 
   // 20-kana progress blocks
   const pb = state.pendingBlock;
   pb.hits += 1;
-  if (hadMiss) pb.misses += 1;
+  if (hadMiss && !missAlreadyRecorded) pb.misses += 1;
   pb.totalMs += ms;
 
   let completedBlock = null;
   if (pb.hits >= BLOCK_SIZE) {
     const avgMs = Math.round(pb.totalMs / pb.hits);
     const kpm = Math.round((60000 / Math.max(avgMs, 1)) * 10) / 10;
-    const accuracy = Math.round(((pb.hits - pb.misses) / pb.hits) * 100);
+    const accuracy = Math.max(0, Math.min(100, Math.round(((pb.hits - pb.misses) / pb.hits) * 100)));
     completedBlock = { ts: now, kpm, avgMs, accuracy };
     state.blocks.push(completedBlock);
     if (state.blocks.length > MAX_BLOCKS) {
@@ -139,27 +172,32 @@ export function recordResult(state, char, elapsedMs, hadMiss) {
 
 export function getOverallSummary(state) {
   const total = state.totalCorrect;
+  const attempts = total + Math.max(0, state.totalMisses - total);
+  const denom = Math.max(total, attempts);
   const clean = Math.max(0, total - state.totalMisses);
-  const accuracy = total > 0 ? Math.round((clean / total) * 100) : 0;
+  const accuracy = denom > 0 ? Math.max(0, Math.min(100, Math.round((clean / denom) * 100))) : 0;
 
   let totalMs = 0;
   let totalHits = 0;
   for (const k of Object.values(state.perKana)) {
-    totalMs += k.totalMs;
-    totalHits += k.hits;
+    totalMs += k.totalMs || 0;
+    totalHits += k.hits || 0;
   }
   const avgMs = totalHits > 0 ? Math.round(totalMs / totalHits) : 0;
   const avgKpm = avgMs > 0 ? Math.round((60000 / avgMs) * 10) / 10 : 0;
 
-  // Recent trend: compare last 3 blocks vs previous 3 blocks (or first vs latest)
+  // Compare latest block against immediately preceding block (or last 2 vs prior 2 when >= 4)
   let kpmDelta = null;
-  if (state.blocks.length >= 2) {
-    const n = state.blocks.length;
-    const recentSlice = state.blocks.slice(-Math.min(3, Math.floor(n / 2)));
-    const earlySlice = state.blocks.slice(0, Math.min(3, Math.floor(n / 2)));
+  let kpmDeltaLabel = '';
+  const n = state.blocks.length;
+  if (n >= 2) {
+    const win = n >= 4 ? 2 : 1;
+    const recentSlice = state.blocks.slice(-win);
+    const prevSlice = state.blocks.slice(-win * 2, -win);
     const avgRecent = recentSlice.reduce((s, b) => s + b.kpm, 0) / recentSlice.length;
-    const avgEarly = earlySlice.reduce((s, b) => s + b.kpm, 0) / earlySlice.length;
-    kpmDelta = Math.round((avgRecent - avgEarly) * 10) / 10;
+    const avgPrev = prevSlice.reduce((s, b) => s + b.kpm, 0) / prevSlice.length;
+    kpmDelta = Math.round((avgRecent - avgPrev) * 10) / 10;
+    kpmDeltaLabel = win === 1 ? 'vs prev block' : 'vs prior 2 blocks';
   }
 
   const today = state.daily[todayKey()] || { hits: 0, misses: 0, totalMs: 0 };
@@ -174,6 +212,7 @@ export function getOverallSummary(state) {
     currentStreak: state.currentStreak,
     bestStreak: state.bestStreak,
     kpmDelta,
+    kpmDeltaLabel,
     todayHits: today.hits,
     daysPracticed,
   };
@@ -181,10 +220,23 @@ export function getOverallSummary(state) {
 
 export function getKanaDifficultyScore(state, char) {
   const s = state.perKana[char];
-  if (!s || s.hits === 0) return 3.2; // Unseen kana get prioritized slightly in weak mode
-  const missRate = s.misses / s.hits;
-  const slowFactor = Math.min(4, s.ewmaMs / 1200);
-  return 0.5 + slowFactor * 1.4 + missRate * 4.5;
+  if (!s || (s.hits === 0 && s.misses === 0)) return 1.0;
+  const totalAttempts = s.hits + s.misses;
+  const missRate = totalAttempts > 0 ? s.misses / totalAttempts : 0;
+  const meanMs = s.hits > 0 ? getMeanMs(s) : 2600;
+  const slowFactor = Math.min(5, meanMs / 750);
+  return 2.0 + slowFactor * 3.0 + missRate * 14.0;
+}
+
+function weightedPick(items, weights) {
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+  if (totalWeight <= 0) return items[Math.floor(Math.random() * items.length)];
+  let r = Math.random() * totalWeight;
+  for (let i = 0; i < items.length; i++) {
+    r -= weights[i];
+    if (r <= 0) return items[i];
+  }
+  return items[items.length - 1];
 }
 
 export function pickNextKana(pool, state, lastChar, focusWeak) {
@@ -196,21 +248,36 @@ export function pickNextKana(pool, state, lastChar, focusWeak) {
     return candidates[Math.floor(Math.random() * candidates.length)];
   }
 
-  const weights = candidates.map((item) => getKanaDifficultyScore(state, item.char));
-  const totalWeight = weights.reduce((a, b) => a + b, 0);
-  let r = Math.random() * totalWeight;
-  for (let i = 0; i < candidates.length; i++) {
-    r -= weights[i];
-    if (r <= 0) return candidates[i];
+  // Strongly prioritize practiced slow/low-accuracy kana (top 12 weakest get ~85% of picks)
+  const practiced = candidates
+    .filter((item) => {
+      const e = state.perKana[item.char];
+      return e && (e.hits > 0 || e.misses > 0);
+    })
+    .map((item) => ({ item, score: getKanaDifficultyScore(state, item.char) }))
+    .sort((a, b) => b.score - a.score);
+
+  if (practiced.length >= 3 && Math.random() < 0.85) {
+    const topWeak = practiced.slice(0, Math.min(12, practiced.length));
+    return weightedPick(
+      topWeak.map((p) => p.item),
+      topWeak.map((p) => p.score * p.score)
+    );
   }
-  return candidates[candidates.length - 1];
+
+  const weights = candidates.map((item) => getKanaDifficultyScore(state, item.char));
+  return weightedPick(candidates, weights);
 }
 
 export function getMasteryLevel(entry) {
-  if (!entry || entry.hits === 0) return 'unseen';
-  const acc = (entry.hits - entry.misses) / entry.hits;
-  if (entry.ewmaMs <= 950 && acc >= 0.9 && entry.hits >= 3) return 'fast';
-  if (entry.ewmaMs <= 1600 && acc >= 0.78) return 'good';
-  if (entry.ewmaMs <= 2400 && acc >= 0.6) return 'learning';
+  if (!entry || entry.hits === 0) {
+    if (entry && entry.misses > 0) return 'slow';
+    return 'unseen';
+  }
+  const meanMs = getMeanMs(entry);
+  const acc = Math.max(0, (entry.hits - entry.misses) / entry.hits);
+  if (meanMs <= 950 && acc >= 0.9 && entry.hits >= 3) return 'fast';
+  if (meanMs <= 1600 && acc >= 0.78) return 'good';
+  if (meanMs <= 2400 && acc >= 0.6) return 'learning';
   return 'slow';
 }

@@ -21,7 +21,7 @@
       <div class="brand">
         <span class="brand-mark">あ</span>
         <span>Flick Kana</span>
-        <span id="offline-pill" class="offline-pill">● Offline</span>
+        <span id="offline-pill" class="offline-pill" aria-live="polite">● Offline ready</span>
       </div>
       <nav class="nav-tabs" aria-label="Views">
         <button class="nav-tab active" data-view="practice" type="button">Practice</button>
@@ -104,7 +104,7 @@
       </div>
 
       <div class="card">
-        <h2 class="card-title">Slowest / Weakest Kana <span class="card-sub">focus targets</span></h2>
+        <h2 class="card-title">Slowest / Weakest Kana <span class="card-sub">enabled groups</span></h2>
         <div id="weak-list" class="weak-list"></div>
         <button id="drill-weak-btn" class="primary-btn" type="button">Drill Weakest Kana</button>
       </div>
@@ -118,8 +118,8 @@
           <span><span class="legend-dot" style="background:#f87171"></span>Slow</span>
           <span><span class="legend-dot" style="background:#323238"></span>Unseen</span>
         </div>
+        <div id="hm-detail" class="hm-detail" aria-live="polite"></div>
         <div id="heatmap-grid" class="heatmap-grid"></div>
-        <div id="hm-detail" class="hm-detail"></div>
       </div>
 
       <div class="card">

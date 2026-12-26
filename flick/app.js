@@ -1,9 +1,12 @@
-import { CATEGORIES, KANA_LIST, KANA_BY_CHAR, formatFlickHint } from './kana.js';
+import { CATEGORIES, KANA_LIST, formatFlickHint } from './kana.js';
 import {
+  STORAGE_KEY,
   loadState,
   saveState,
   createEmptyState,
+  recordMiss,
   recordResult,
+  getMeanMs,
   getOverallSummary,
   pickNextKana,
   getMasteryLevel,
@@ -50,19 +53,26 @@ let queue = [];
 let currentTarget = null;
 let promptStartTs = performance.now();
 let currentHadMiss = false;
-let lastWrongChar = '';
+let currentMissPersisted = false;
 let isComposing = false;
 let anchor = '';
+let prevVal = '';
 let flashTimer = null;
+let activeView = 'practice';
+let selectedHeatmapChar = null;
+let swActive = false;
 
 // Rolling session window for live HUD
 const sessionWindow = []; // [{ ms, clean }]
 const SESSION_WINDOW_SIZE = 20;
 
+const KANJI_RE = /[\u4e00-\u9faf\u3400-\u4dbf]/;
+
 // --- Visual Viewport sizing for iOS Safari keyboard ---
 function updateViewportHeight() {
   const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
   document.documentElement.style.setProperty('--vvh', `${Math.round(h)}px`);
+  document.documentElement.classList.toggle('kb-open', h < 460);
   window.scrollTo(0, 0);
 }
 
@@ -72,6 +82,26 @@ if (window.visualViewport) {
 }
 window.addEventListener('resize', updateViewportHeight);
 updateViewportHeight();
+
+// --- Pause / reset reaction timer when away from Practice ---
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && activeView === 'practice') {
+    promptStartTs = performance.now();
+  }
+});
+
+// --- Multi-tab storage sync ---
+window.addEventListener('storage', (e) => {
+  if (e.key !== STORAGE_KEY) return;
+  const fresh = loadState();
+  Object.assign(state, fresh);
+  renderFilters();
+  renderHintButton();
+  renderHud();
+  if (activeView === 'stats') {
+    renderStatsView();
+  }
+});
 
 // --- Pool & Queue ---
 function rebuildPool() {
@@ -99,11 +129,26 @@ function nextPrompt() {
   refillQueue();
   promptStartTs = performance.now();
   currentHadMiss = false;
-  lastWrongChar = '';
+  currentMissPersisted = false;
   renderPrompt();
 }
 
+function clearStageFeedback() {
+  clearTimeout(flashTimer);
+  els.stage.classList.remove('flash-ok', 'flash-miss', 'pending-mod');
+}
+
+function resetInputAndStage() {
+  clearStageFeedback();
+  els.kanaInput.value = '';
+  anchor = '';
+  prevVal = '';
+  isComposing = false;
+  els.speedPop.textContent = '';
+}
+
 function resetQueueAndPrompt() {
+  resetInputAndStage();
   rebuildPool();
   queue = [];
   currentTarget = null;
@@ -203,7 +248,6 @@ function flashStage(cls) {
   clearTimeout(flashTimer);
   els.stage.classList.remove('flash-ok', 'flash-miss', 'pending-mod');
   if (!cls) return;
-  // Force reflow so repeat flashes re-trigger animation
   void els.stage.offsetWidth;
   els.stage.classList.add(cls);
   if (cls !== 'pending-mod') {
@@ -215,9 +259,10 @@ function flashStage(cls) {
 
 // --- iOS-safe IME input handler ---
 function clearInputIfSafe() {
-  if (!isComposing && els.kanaInput.value === anchor) {
+  if (!isComposing) {
     els.kanaInput.value = '';
     anchor = '';
+    prevVal = '';
   }
 }
 
@@ -225,73 +270,143 @@ function handleInput() {
   if (!currentTarget) return;
   const val = els.kanaInput.value;
 
-  if (!val.startsWith(anchor)) {
-    if (anchor.startsWith(val)) {
-      // User backspaced into already-accepted text; just shrink anchor
+  // 1. Backspace / deletion: never re-trigger miss flash, clear stale feedback
+  if (val.length < prevVal.length && prevVal.startsWith(val)) {
+    if (val.length <= anchor.length) {
       anchor = val;
-      return;
     }
-    anchor = '';
+    prevVal = val;
+    const rem = val.slice(anchor.length);
+    const tail = rem ? Array.from(rem).at(-1) : '';
+    if (tail && currentTarget.intermediates.includes(tail)) {
+      flashStage('pending-mod');
+      renderPrompt(`<span class="typed-feedback mod">「${tail}」 → tap ゛゜小</span>`);
+    } else {
+      clearStageFeedback();
+      renderPrompt();
+    }
+    return;
+  }
+
+  // 2. Extra ゛゜小 tap mutating the already-matched character at the end of anchor in-place
+  // (e.g. consecutive ば -> ぱ or か -> が): absorb mutation without double-advancing or missing
+  if (
+    anchor.length > 0 &&
+    val.length === anchor.length &&
+    val !== anchor &&
+    val.slice(0, -1) === anchor.slice(0, -1)
+  ) {
+    anchor = val;
+    prevVal = val;
+    return;
+  }
+
+  // 3. Kanji candidate conversion or non-prefix replacement of anchor
+  if (!val.startsWith(anchor)) {
+    anchor = val;
+    prevVal = val;
+    clearStageFeedback();
+    renderPrompt();
+    clearInputIfSafe();
+    return;
   }
 
   const active = val.slice(anchor.length);
   if (!active) {
-    els.stage.classList.remove('pending-mod');
+    prevVal = val;
+    clearStageFeedback();
+    renderPrompt();
     return;
   }
 
+  // Find newly added or mutated characters since prevVal within active slice
+  const prevActive = prevVal.startsWith(anchor) ? prevVal.slice(anchor.length) : '';
   const chars = Array.from(active);
-  const ch = chars[chars.length - 1];
+  const prevChars = Array.from(prevActive);
 
-  // Ignore whitespace / newline
-  if (/^[\s\u3000]$/.test(ch)) {
-    anchor = val;
+  let diffIdx = 0;
+  while (diffIdx < chars.length && diffIdx < prevChars.length && chars[diffIdx] === prevChars[diffIdx]) {
+    diffIdx += 1;
+  }
+
+  if (diffIdx >= chars.length) {
+    prevVal = val;
+    return;
+  }
+
+  // Process all newly added/mutated characters in order (handles coalesced multi-char input like "るを")
+  const baseAnchor = anchor;
+  let consumedUpTo = 0;
+
+  for (let i = diffIdx; i < chars.length; i++) {
+    const ch = chars[i];
+
+    // Ignore whitespace / newline
+    if (/^[\s\u3000]$/.test(ch)) {
+      consumedUpTo = i + 1;
+      continue;
+    }
+
+    // Ignore kanji candidate conversion characters without logging a false miss
+    if (KANJI_RE.test(ch)) {
+      consumedUpTo = i + 1;
+      clearStageFeedback();
+      renderPrompt();
+      continue;
+    }
+
+    // Exact match
+    if (currentTarget.accepts.includes(ch)) {
+      const elapsed = performance.now() - promptStartTs;
+      const { ms } = recordResult(state, currentTarget.char, elapsed, currentHadMiss, currentMissPersisted);
+      sessionWindow.push({ ms, clean: !currentHadMiss });
+      if (sessionWindow.length > SESSION_WINDOW_SIZE) sessionWindow.shift();
+
+      els.speedPop.textContent = `${ms}ms`;
+      flashStage('flash-ok');
+      consumedUpTo = i + 1;
+      nextPrompt();
+      renderHud();
+      continue;
+    }
+
+    // Valid intermediate state while tapping ゛゜小 (only when at live composing tail)
+    if (currentTarget.intermediates.includes(ch)) {
+      if (i === chars.length - 1) {
+        flashStage('pending-mod');
+        renderPrompt(`<span class="typed-feedback mod">「${ch}」 → tap ゛゜小</span>`);
+      }
+      continue;
+    }
+
+    // Ignore ASCII letters during desktop Romaji IME composition
+    if (/^[a-zA-Z]$/.test(ch)) {
+      continue;
+    }
+
+    // Wrong kana: persist miss & streak reset immediately (once per prompt)
+    if (!currentHadMiss) {
+      currentHadMiss = true;
+      currentMissPersisted = true;
+      recordMiss(state, currentTarget.char);
+      renderHud();
+    }
+    flashStage('flash-miss');
+    const hint = state.settings.showHint !== 'never'
+      ? `<span class="hint-pill">${formatFlickHint(currentTarget)}</span>`
+      : '';
+    renderPrompt(`<span class="typed-feedback miss">「${ch}」</span>${hint}`);
+  }
+
+  if (consumedUpTo > 0) {
+    anchor = baseAnchor + chars.slice(0, consumedUpTo).join('');
+  }
+  prevVal = val;
+
+  // Keep non-composing input clean (and clear committed wrong/kanji chars)
+  if (!isComposing && els.kanaInput.value === anchor) {
     clearInputIfSafe();
-    return;
   }
-
-  // Exact match
-  if (currentTarget.accepts.includes(ch)) {
-    const elapsed = performance.now() - promptStartTs;
-    const { ms } = recordResult(state, currentTarget.char, elapsed, currentHadMiss);
-    sessionWindow.push({ ms, clean: !currentHadMiss });
-    if (sessionWindow.length > SESSION_WINDOW_SIZE) sessionWindow.shift();
-
-    els.speedPop.textContent = `${ms}ms`;
-    flashStage('flash-ok');
-    anchor = val;
-    clearInputIfSafe();
-    nextPrompt();
-    renderHud();
-    return;
-  }
-
-  // Valid intermediate state while tapping ゛゜小 (e.g. か before が, つ before っ/づ, は/ば before ぱ)
-  if (currentTarget.intermediates.includes(ch)) {
-    flashStage('pending-mod');
-    renderPrompt(
-      `<span class="typed-feedback mod">「${ch}」 → tap ゛゜小</span>`
-    );
-    return;
-  }
-
-  // Ignore ASCII letters during desktop Romaji IME composition
-  if (/^[a-zA-Z]$/.test(ch)) {
-    return;
-  }
-
-  // Miss
-  if (ch !== lastWrongChar) {
-    currentHadMiss = true;
-    lastWrongChar = ch;
-    state.currentStreak = 0;
-    renderHud();
-  }
-  flashStage('flash-miss');
-  const hint = state.settings.showHint !== 'never'
-    ? `<span class="hint-pill">${formatFlickHint(currentTarget)}</span>`
-    : '';
-  renderPrompt(`<span class="typed-feedback miss">「${ch}」</span>${hint}`);
 }
 
 els.kanaInput.addEventListener('compositionstart', () => {
@@ -300,19 +415,20 @@ els.kanaInput.addEventListener('compositionstart', () => {
 
 els.kanaInput.addEventListener('compositionend', () => {
   isComposing = false;
-  handleInput();
+  // Only re-run handleInput if the committed text actually changed since the last input event
+  if (els.kanaInput.value !== prevVal) {
+    handleInput();
+  }
+  // Always clear input once composition commits so wrong chars or kanji never stay stuck
   clearInputIfSafe();
 });
 
 els.kanaInput.addEventListener('input', handleInput);
 
 els.kanaInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
+  if (e.key === 'Enter' && !isComposing) {
     e.preventDefault();
-    if (!isComposing) {
-      els.kanaInput.value = '';
-      anchor = '';
-    }
+    clearInputIfSafe();
   }
 });
 
@@ -330,9 +446,7 @@ els.hintToggle.addEventListener('click', () => {
 });
 
 els.skipBtn.addEventListener('click', () => {
-  els.kanaInput.value = '';
-  anchor = '';
-  els.speedPop.textContent = '';
+  resetInputAndStage();
   nextPrompt();
   els.kanaInput.focus();
 });
@@ -350,11 +464,11 @@ function renderTrendChart(blocks) {
 
   const recent = blocks.slice(-40);
   const w = 480;
-  const h = 148;
-  const padL = 34;
-  const padR = 12;
-  const padT = 14;
-  const padB = 22;
+  const h = 160;
+  const padL = 38;
+  const padR = 14;
+  const padT = 16;
+  const padB = 26;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
@@ -382,17 +496,37 @@ function renderTrendChart(blocks) {
       <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="#2b2b31" stroke-dasharray="3 3"/>
       <line x1="${padL}" y1="${padT + plotH / 2}" x2="${w - padR}" y2="${padT + plotH / 2}" stroke="#2b2b31" stroke-dasharray="3 3"/>
       <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="#323238"/>
-      <text x="${padL - 6}" y="${padT + 4}" text-anchor="end" fill="#9898a3" font-size="10">${maxK}</text>
-      <text x="${padL - 6}" y="${padT + plotH + 3}" text-anchor="end" fill="#9898a3" font-size="10">${minK}</text>
+      <text x="${padL - 6}" y="${padT + 4}" text-anchor="end" fill="#a6a6b2" font-size="12">${maxK}</text>
+      <text x="${padL - 6}" y="${padT + plotH + 4}" text-anchor="end" fill="#a6a6b2" font-size="12">${minK}</text>
       <polygon points="${areaPts}" fill="url(#kpmGrad)"/>
-      <polyline points="${accPts}" fill="none" stroke="#34d399" stroke-width="1.6" stroke-dasharray="4 3" opacity="0.75"/>
+      <polyline points="${accPts}" fill="none" stroke="#34d399" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.8"/>
       <polyline points="${kpmPts}" fill="none" stroke="#ff6b4a" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
       <circle cx="${xAt(recent.length - 1).toFixed(1)}" cy="${yKpm(last.kpm).toFixed(1)}" r="4" fill="#ff6b4a"/>
-      <text x="${padL}" y="${h - 4}" fill="#ff6b4a" font-size="10" font-weight="600">● KPM (${last.kpm})</text>
-      <text x="${padL + 95}" y="${h - 4}" fill="#34d399" font-size="10" font-weight="600">--- Accuracy (${last.accuracy}%)</text>
-      <text x="${w - padR}" y="${h - 4}" text-anchor="end" fill="#9898a3" font-size="10">${blocks.length} blocks</text>
+      <text x="${padL}" y="${h - 4}" fill="#ff6b4a" font-size="12" font-weight="600">● KPM (${last.kpm})</text>
+      <text x="${padL + 115}" y="${h - 4}" fill="#34d399" font-size="12" font-weight="600">--- Acc (${last.accuracy}%)</text>
+      <text x="${w - padR}" y="${h - 4}" text-anchor="end" fill="#a6a6b2" font-size="12">${blocks.length} blocks</text>
     </svg>
   `;
+}
+
+function renderHeatmapDetail(item) {
+  const entry = state.perKana[item.char];
+  els.hmDetail.classList.add('visible');
+  if (entry && entry.hits > 0) {
+    const meanMs = getMeanMs(entry);
+    const acc = Math.max(0, Math.round(((entry.hits - entry.misses) / entry.hits) * 100));
+    els.hmDetail.innerHTML =
+      `<strong>${item.char}</strong> (${item.romaji}) — ${formatFlickHint(item)}<br>` +
+      `${entry.hits} typed · ${acc}% accuracy · avg ${meanMs}ms · best ${entry.bestMs}ms`;
+  } else if (entry && entry.misses > 0) {
+    els.hmDetail.innerHTML =
+      `<strong>${item.char}</strong> (${item.romaji}) — ${formatFlickHint(item)}<br>` +
+      `${entry.misses} miss${entry.misses === 1 ? '' : 'es'} · not completed yet`;
+  } else {
+    els.hmDetail.innerHTML =
+      `<strong>${item.char}</strong> (${item.romaji}) — ${formatFlickHint(item)}<br>` +
+      `Not practiced yet`;
+  }
 }
 
 function renderStatsView() {
@@ -400,16 +534,18 @@ function renderStatsView() {
   els.statsDays.textContent = s.daysPracticed > 0 ? `${s.daysPracticed}d · ${s.todayHits} today` : 'No data yet';
 
   let deltaHtml = '';
+  let kpmSub = `Avg KPM (Best ${s.bestKpm || '—'})`;
   if (s.kpmDelta !== null) {
     const sign = s.kpmDelta >= 0 ? '+' : '';
     const cls = s.kpmDelta >= 0 ? 'delta-up' : 'delta-down';
-    deltaHtml = `<span class="${cls}">${sign}${s.kpmDelta}</span>`;
+    deltaHtml = `<span class="${cls}" title="${s.kpmDeltaLabel}">${sign}${s.kpmDelta}</span>`;
+    kpmSub = `Avg KPM (${sign}${s.kpmDelta} ${s.kpmDeltaLabel})`;
   }
 
   els.kpiGrid.innerHTML = `
     <div class="kpi">
       <div class="kpi-value">${s.avgKpm || '—'}${deltaHtml}</div>
-      <div class="kpi-label">Avg KPM (Best ${s.bestKpm || '—'})</div>
+      <div class="kpi-label">${kpmSub}</div>
     </div>
     <div class="kpi">
       <div class="kpi-value">${s.total > 0 ? `${s.accuracy}%` : '—'}</div>
@@ -437,14 +573,13 @@ function renderStatsView() {
     for (const item of items) {
       const entry = state.perKana[item.char];
       if (entry) {
-        hits += entry.hits;
-        misses += entry.misses;
-        msSum += entry.totalMs;
+        hits += entry.hits || 0;
+        misses += entry.misses || 0;
+        msSum += entry.totalMs || 0;
       }
     }
     const avgMs = hits > 0 ? Math.round(msSum / hits) : 0;
-    const acc = hits > 0 ? Math.round(((hits - misses) / hits) * 100) : 0;
-    // Speed bar: 2500ms -> 15%, 600ms -> 100%
+    const acc = hits > 0 ? Math.max(0, Math.round(((hits - misses) / hits) * 100)) : 0;
     const pct = hits > 0 ? Math.max(10, Math.min(100, Math.round(((2600 - avgMs) / 2000) * 100))) : 0;
 
     const row = document.createElement('div');
@@ -452,16 +587,15 @@ function renderStatsView() {
     row.innerHTML = `
       <span>${cat.label}</span>
       <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
-      <span style="text-align:right;color:var(--text-muted);font-variant-numeric:tabular-nums">
-        ${hits > 0 ? `${avgMs}ms · ${acc}%` : '—'}
-      </span>
+      <span class="cat-val">${hits > 0 ? `${avgMs}ms · ${acc}%` : '—'}</span>
     `;
     els.catBreakdown.appendChild(row);
   }
 
-  // Slowest / Weakest kana
+  // Slowest / Weakest kana — aligned with currently enabled categories
+  const activeSet = new Set(state.settings.categories);
   const practiced = KANA_LIST
-    .filter((k) => state.perKana[k.char] && state.perKana[k.char].hits > 0)
+    .filter((k) => activeSet.has(k.category) && state.perKana[k.char] && (state.perKana[k.char].hits > 0 || state.perKana[k.char].misses > 0))
     .map((k) => ({
       item: k,
       stats: state.perKana[k.char],
@@ -472,42 +606,43 @@ function renderStatsView() {
 
   els.weakList.innerHTML = '';
   if (practiced.length === 0) {
-    els.weakList.innerHTML = `<span style="font-size:12px;color:var(--text-muted)">Practice a few kana to surface your slowest keys.</span>`;
+    els.weakList.innerHTML = `<span style="font-size:12px;color:var(--text-muted)">Practice a few kana in your enabled groups to surface your slowest keys.</span>`;
   } else {
     for (const p of practiced) {
-      const acc = Math.round(((p.stats.hits - p.stats.misses) / p.stats.hits) * 100);
+      const meanMs = getMeanMs(p.stats);
+      const acc = p.stats.hits > 0
+        ? Math.max(0, Math.round(((p.stats.hits - p.stats.misses) / p.stats.hits) * 100))
+        : 0;
       const pill = document.createElement('div');
       pill.className = 'weak-pill';
       pill.innerHTML = `
         <span class="weak-char">${p.item.char}</span>
-        <span>${p.stats.ewmaMs}ms · ${acc}%</span>
+        <span>${meanMs ? `${meanMs}ms` : 'missed'} · ${acc}%</span>
       `;
       els.weakList.appendChild(pill);
     }
   }
 
   // Heatmap (all 82 hiragana, plus punct if enabled)
-  const showPunct = state.settings.categories.includes('punct');
+  const showPunct = activeSet.has('punct');
   const mapItems = KANA_LIST.filter((k) => showPunct || k.category !== 'punct');
   els.heatmapGrid.innerHTML = '';
   for (const item of mapItems) {
     const entry = state.perKana[item.char];
     const level = getMasteryLevel(entry);
+    const meanMs = getMeanMs(entry);
     const cell = document.createElement('button');
     cell.type = 'button';
-    cell.className = `hm-cell hm-${level}`;
+    cell.className = `hm-cell hm-${level}${selectedHeatmapChar === item.char ? ' selected' : ''}`;
     cell.innerHTML = `
       <div class="hm-char">${item.char}</div>
-      <div class="hm-ms">${entry ? `${entry.ewmaMs}ms` : '·'}</div>
+      <div class="hm-ms">${meanMs ? `${meanMs}ms` : (entry && entry.misses ? 'miss' : '·')}</div>
     `;
     cell.addEventListener('click', () => {
-      const acc = entry ? Math.round(((entry.hits - entry.misses) / entry.hits) * 100) : null;
-      els.hmDetail.classList.add('visible');
-      els.hmDetail.innerHTML = entry
-        ? `<strong>${item.char}</strong> (${item.romaji}) — ${formatFlickHint(item)}<br>
-           ${entry.hits} typed · ${acc}% accuracy · avg ${entry.ewmaMs}ms · best ${entry.bestMs}ms`
-        : `<strong>${item.char}</strong> (${item.romaji}) — ${formatFlickHint(item)}<br>
-           Not practiced yet`;
+      selectedHeatmapChar = item.char;
+      els.heatmapGrid.querySelectorAll('.hm-cell.selected').forEach((el) => el.classList.remove('selected'));
+      cell.classList.add('selected');
+      renderHeatmapDetail(item);
     });
     els.heatmapGrid.appendChild(cell);
   }
@@ -515,6 +650,7 @@ function renderStatsView() {
 
 // --- Navigation & Actions ---
 function switchView(viewName) {
+  activeView = viewName;
   els.navTabs.forEach((tab) => {
     tab.classList.toggle('active', tab.dataset.view === viewName);
   });
@@ -524,6 +660,8 @@ function switchView(viewName) {
     els.kanaInput.blur();
     renderStatsView();
   } else {
+    // Reset reaction timer so time spent viewing Stats never inflates reaction time
+    promptStartTs = performance.now();
     renderHud();
   }
 }
@@ -559,23 +697,74 @@ els.resetBtn.addEventListener('click', () => {
   fresh.settings = keepSettings;
   Object.assign(state, fresh);
   sessionWindow.length = 0;
+  selectedHeatmapChar = null;
+  els.hmDetail.classList.remove('visible');
+  els.hmDetail.innerHTML = '';
   saveState(state);
   renderStatsView();
   renderHud();
 });
 
-// --- Service Worker Registration ---
+// --- Online/Offline status pill & Service Worker Registration ---
+function updateOfflinePill() {
+  if (!swActive && navigator.onLine) {
+    els.offlinePill.classList.remove('visible', 'is-offline');
+    return;
+  }
+  els.offlinePill.classList.add('visible');
+  if (!navigator.onLine) {
+    els.offlinePill.classList.add('is-offline');
+    els.offlinePill.textContent = '● Offline';
+  } else {
+    els.offlinePill.classList.remove('is-offline');
+    els.offlinePill.textContent = '● Offline ready';
+  }
+}
+
+window.addEventListener('online', updateOfflinePill);
+window.addEventListener('offline', updateOfflinePill);
+
 if ('serviceWorker' in navigator) {
+  let hadController = Boolean(navigator.serviceWorker.controller);
+  let reloadedForSw = false;
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !reloadedForSw) {
+      reloadedForSw = true;
+      window.location.reload();
+    }
+    hadController = true;
+  });
+
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js', { scope: './' }).then((reg) => {
-      const markReady = () => els.offlinePill.classList.add('visible');
+      const markReady = () => {
+        swActive = true;
+        updateOfflinePill();
+      };
       if (reg.active || navigator.serviceWorker.controller) {
         markReady();
-      } else if (reg.installing) {
+      }
+      if (reg.waiting) {
+        markReady();
+        reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
+      if (reg.installing) {
         reg.installing.addEventListener('statechange', (e) => {
           if (e.target.state === 'activated') markReady();
         });
       }
+      reg.addEventListener('updatefound', () => {
+        const nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener('statechange', () => {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+            nw.postMessage({ type: 'SKIP_WAITING' });
+          } else if (nw.state === 'activated') {
+            markReady();
+          }
+        });
+      });
     }).catch(() => {});
   });
 }
@@ -585,3 +774,4 @@ renderFilters();
 renderHintButton();
 resetQueueAndPrompt();
 renderHud();
+updateOfflinePill();
