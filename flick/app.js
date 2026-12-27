@@ -40,6 +40,7 @@ const els = {
   upcomingKana: document.getElementById('upcoming-kana'),
   subInfo: document.getElementById('sub-info'),
   kanaInput: document.getElementById('kana-input'),
+  kanaInputAlt: document.getElementById('kana-input-alt'),
   hintToggle: document.getElementById('hint-toggle'),
   skipBtn: document.getElementById('skip-btn'),
   // Stats view
@@ -69,6 +70,21 @@ let isComposing = false;
 let anchor = '';
 let prevVal = '';
 let suppressNextCompositionEnd = false;
+let activeInputIdx = 0;
+let pendingEcho = null; // { text: string, expiresAt: number } | null
+const kanaInputs = [els.kanaInput, els.kanaInputAlt];
+
+function getActiveInput() {
+  return kanaInputs[activeInputIdx];
+}
+
+function focusActiveInput() {
+  getActiveInput().focus({ preventScroll: true });
+}
+
+function blurActiveInput() {
+  getActiveInput().blur();
+}
 let flashTimer = null;
 let activeView = 'practice';
 let selectedHeatmapChar = null;
@@ -158,11 +174,7 @@ function clearStageFeedback() {
 
 function resetInputAndStage() {
   clearStageFeedback();
-  els.kanaInput.value = '';
-  anchor = '';
-  prevVal = '';
-  isComposing = false;
-  suppressNextCompositionEnd = false;
+  clearInputNow({ resetIme: isComposing, swappedText: getActiveInput().value });
   els.speedPop.textContent = '';
 }
 
@@ -224,7 +236,7 @@ function renderFilters() {
     renderFilters();
     resetQueueAndPrompt();
     renderUnlockStrip();
-    els.kanaInput.focus();
+    focusActiveInput();
   });
   els.filterStrip.appendChild(progBtn);
 
@@ -237,7 +249,7 @@ function renderFilters() {
     saveState(state);
     renderFilters();
     resetQueueAndPrompt();
-    els.kanaInput.focus();
+    focusActiveInput();
   });
   els.filterStrip.appendChild(weakBtn);
 
@@ -264,7 +276,7 @@ function renderFilters() {
       renderFilters();
       resetQueueAndPrompt();
       renderUnlockStrip();
-      els.kanaInput.focus();
+      focusActiveInput();
     });
     els.filterStrip.appendChild(btn);
   }
@@ -333,13 +345,54 @@ function flashStage(cls) {
 }
 
 // --- iOS-safe IME input handler ---
-function clearInputNow() {
+// On iOS Safari, setting input.value = '' mid-composition leaves UIKit's native
+// marked-text buffer intact, causing the next flick to re-send the old prefix.
+// Swapping focus to a paired <input> flushes UIKit's IME session while keeping
+// the software keyboard open, and we absorb the single ~100ms focus-swap echo.
+function swapToFreshInput(swappedText = '') {
+  const prev = kanaInputs[activeInputIdx];
+  const wasFocused = document.activeElement === prev;
+  activeInputIdx = 1 - activeInputIdx;
+  const next = kanaInputs[activeInputIdx];
+
+  next.value = '';
+  next.classList.remove('is-inactive');
+  next.classList.add('is-active');
+  next.removeAttribute('aria-hidden');
+  next.removeAttribute('tabindex');
+
+  prev.classList.remove('is-active');
+  prev.classList.add('is-inactive');
+  prev.setAttribute('aria-hidden', 'true');
+  prev.setAttribute('tabindex', '-1');
+
+  anchor = '';
+  prevVal = '';
+  isComposing = false;
+  suppressNextCompositionEnd = false;
+  pendingEcho = swappedText
+    ? { text: swappedText, expiresAt: performance.now() + 260 }
+    : null;
+
+  if (wasFocused) {
+    next.focus({ preventScroll: true });
+  }
+  prev.value = '';
+}
+
+function clearInputNow({ resetIme = false, swappedText = '' } = {}) {
+  const active = getActiveInput();
+  if (resetIme && document.activeElement === active) {
+    swapToFreshInput(swappedText);
+    return;
+  }
   if (isComposing) {
     suppressNextCompositionEnd = true;
   }
-  els.kanaInput.value = '';
+  active.value = '';
   anchor = '';
   prevVal = '';
+  pendingEcho = null;
 }
 
 function clearInputIfSafe() {
@@ -348,9 +401,31 @@ function clearInputIfSafe() {
   }
 }
 
-function handleInput() {
+function handleInput(e) {
   if (!currentTarget) return;
-  const val = els.kanaInput.value;
+  const activeInput = getActiveInput();
+  const val = activeInput.value;
+  const composingNow = isComposing || Boolean(e && e.isComposing);
+
+  if (pendingEcho) {
+    if (performance.now() > pendingEcho.expiresAt) {
+      pendingEcho = null;
+    } else if (val === pendingEcho.text) {
+      pendingEcho = null;
+      activeInput.value = '';
+      anchor = '';
+      prevVal = '';
+      isComposing = false;
+      return;
+    } else if (val.startsWith(pendingEcho.text) && val.length > pendingEcho.text.length) {
+      anchor = pendingEcho.text;
+      prevVal = pendingEcho.text;
+      pendingEcho = null;
+    } else if (val.length > 0) {
+      pendingEcho = null;
+    }
+  }
+
   if (val.length > 0) {
     suppressNextCompositionEnd = false;
   }
@@ -390,7 +465,7 @@ function handleInput() {
   if (!val.startsWith(anchor)) {
     clearStageFeedback();
     renderPrompt();
-    clearInputNow();
+    clearInputNow({ resetIme: composingNow, swappedText: val });
     return;
   }
 
@@ -421,6 +496,9 @@ function handleInput() {
   const baseAnchor = anchor;
   let consumedUpTo = 0;
   let matchedAny = false;
+  let hadWrongKana = false;
+  let hasPendingIntermediate = false;
+  let hasPendingAscii = false;
 
   for (let i = diffIdx; i < chars.length; i++) {
     const ch = chars[i];
@@ -468,6 +546,7 @@ function handleInput() {
     // Valid intermediate state while tapping ゛゜小 (only when at live composing tail)
     if (currentTarget.intermediates.includes(ch)) {
       if (i === chars.length - 1) {
+        hasPendingIntermediate = true;
         flashStage('pending-mod');
         renderPrompt(`<span class="typed-feedback mod">「${ch}」 → tap ゛゜小</span>`);
       }
@@ -476,10 +555,12 @@ function handleInput() {
 
     // Ignore ASCII letters during desktop Romaji IME composition
     if (/^[a-zA-Z]$/.test(ch)) {
+      hasPendingAscii = true;
       continue;
     }
 
     // Wrong kana: persist miss & streak reset immediately (once per prompt)
+    hadWrongKana = true;
     if (!currentHadMiss) {
       currentHadMiss = true;
       currentMissPersisted = true;
@@ -493,10 +574,14 @@ function handleInput() {
     renderPrompt(`<span class="typed-feedback miss">「${ch}」</span>${hint}`);
   }
 
-  // Clear the input box immediately whenever the entire buffer was consumed on a match
-  // so iOS Safari never accumulates a long composing string or triggers toggle-cycling/kanji rewrites.
+  // Clear the input box and flush iOS native IME composition on match or wrong kana
   if (matchedAny && consumedUpTo === chars.length) {
-    clearInputNow();
+    clearInputNow({ resetIme: composingNow, swappedText: val });
+    return;
+  }
+
+  if (hadWrongKana && !hasPendingIntermediate && !hasPendingAscii) {
+    clearInputNow({ resetIme: composingNow, swappedText: val });
     return;
   }
 
@@ -506,43 +591,57 @@ function handleInput() {
   prevVal = val;
 
   // Keep non-composing input clean (and clear committed wrong/kanji chars)
-  if (!isComposing && els.kanaInput.value === anchor) {
+  if (!composingNow && activeInput.value === anchor) {
     clearInputNow();
   }
 }
 
-els.kanaInput.addEventListener('compositionstart', () => {
-  isComposing = true;
-  suppressNextCompositionEnd = false;
-});
-
-els.kanaInput.addEventListener('compositionend', () => {
-  isComposing = false;
-  if (suppressNextCompositionEnd) {
+for (const inp of kanaInputs) {
+  inp.addEventListener('compositionstart', () => {
+    if (inp !== getActiveInput()) return;
+    isComposing = true;
     suppressNextCompositionEnd = false;
+  });
+
+  inp.addEventListener('compositionend', () => {
+    if (inp !== getActiveInput()) {
+      if (inp.value) inp.value = '';
+      return;
+    }
+    isComposing = false;
+    if (suppressNextCompositionEnd) {
+      suppressNextCompositionEnd = false;
+      clearInputNow();
+      return;
+    }
+    // Only re-run handleInput if the committed text actually changed since the last input event
+    if (inp.value !== prevVal) {
+      handleInput();
+    }
+    // Always clear input once composition commits so wrong chars or kanji never stay stuck
     clearInputNow();
-    return;
-  }
-  // Only re-run handleInput if the committed text actually changed since the last input event
-  if (els.kanaInput.value !== prevVal) {
-    handleInput();
-  }
-  // Always clear input once composition commits so wrong chars or kanji never stay stuck
-  clearInputNow();
-});
+  });
 
-els.kanaInput.addEventListener('input', handleInput);
+  inp.addEventListener('input', (e) => {
+    if (inp !== getActiveInput()) {
+      if (inp.value) inp.value = '';
+      return;
+    }
+    handleInput(e);
+  });
 
-els.kanaInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !isComposing) {
-    e.preventDefault();
-    clearInputIfSafe();
-  }
-});
+  inp.addEventListener('keydown', (e) => {
+    if (inp !== getActiveInput()) return;
+    if (e.key === 'Enter' && !isComposing) {
+      e.preventDefault();
+      clearInputIfSafe();
+    }
+  });
+}
 
 // Tapping the stage keeps keyboard focused on iPhone
 els.stage.addEventListener('click', () => {
-  els.kanaInput.focus();
+  focusActiveInput();
 });
 
 els.hintToggle.addEventListener('click', () => {
@@ -550,13 +649,13 @@ els.hintToggle.addEventListener('click', () => {
   saveState(state);
   renderHintButton();
   renderPrompt();
-  els.kanaInput.focus();
+  focusActiveInput();
 });
 
 els.skipBtn.addEventListener('click', () => {
   resetInputAndStage();
   nextPrompt();
-  els.kanaInput.focus();
+  focusActiveInput();
 });
 
 // --- Stats View ---
@@ -809,7 +908,7 @@ function switchView(viewName) {
   els.viewPractice.classList.toggle('active', viewName === 'practice');
   els.viewStats.classList.toggle('active', viewName === 'stats');
   if (viewName === 'stats') {
-    els.kanaInput.blur();
+    blurActiveInput();
     renderStatsView();
   } else {
     // Reset reaction timer so time spent viewing Stats never inflates reaction time
@@ -841,7 +940,7 @@ els.drillWeakBtn.addEventListener('click', () => {
   renderFilters();
   resetQueueAndPrompt();
   switchView('practice');
-  els.kanaInput.focus();
+  focusActiveInput();
 });
 
 els.exportBtn.addEventListener('click', async () => {

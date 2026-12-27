@@ -424,10 +424,18 @@ button {
   flex-shrink: 0;
 }
 
-.kana-input {
+.kana-input-stack {
+  position: relative;
   flex: 1;
   min-width: 0;
   height: 44px;
+}
+
+.kana-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   border-radius: 12px;
   border: 1.5px solid var(--border);
   background: var(--surface);
@@ -438,6 +446,18 @@ button {
   padding: 0 12px;
   outline: none;
   caret-color: var(--accent);
+}
+
+.kana-input.is-inactive {
+  opacity: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.kana-input.is-active {
+  opacity: 1;
+  pointer-events: auto;
+  z-index: 1;
 }
 
 .kana-input:focus {
@@ -475,7 +495,7 @@ button {
 .kb-open .target-kana { font-size: clamp(38px, 10.5vw, 52px); }
 .kb-open .upcoming-char { font-size: clamp(20px, 5.5vw, 26px); }
 .kb-open .sub-info { min-height: 16px; font-size: 12px; }
-.kb-open .kana-input,
+.kb-open .kana-input-stack,
 .kb-open .icon-btn { height: 40px; }
 
 @media (max-height: 460px) {
@@ -490,7 +510,7 @@ button {
   .target-kana { font-size: clamp(38px, 10.5vw, 52px); }
   .upcoming-char { font-size: clamp(20px, 5.5vw, 26px); }
   .sub-info { min-height: 16px; font-size: 12px; }
-  .kana-input,
+  .kana-input-stack,
   .icon-btn { height: 40px; }
 }
 

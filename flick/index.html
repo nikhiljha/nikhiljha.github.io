@@ -69,20 +69,37 @@
       </section>
 
       <div class="input-row">
-        <input
-          id="kana-input"
-          class="kana-input"
-          type="text"
-          lang="ja"
-          inputmode="text"
-          autocomplete="off"
-          autocorrect="off"
-          autocapitalize="off"
-          spellcheck="false"
-          enterkeyhint="next"
-          placeholder="Tap here & flick"
-          aria-label="Type the shown hiragana"
-        >
+        <div class="kana-input-stack">
+          <input
+            id="kana-input"
+            class="kana-input is-active"
+            type="text"
+            lang="ja"
+            inputmode="text"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="off"
+            spellcheck="false"
+            enterkeyhint="next"
+            placeholder="Tap here & flick"
+            aria-label="Type the shown hiragana"
+          >
+          <input
+            id="kana-input-alt"
+            class="kana-input is-inactive"
+            type="text"
+            lang="ja"
+            inputmode="text"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="off"
+            spellcheck="false"
+            enterkeyhint="next"
+            placeholder="Tap here & flick"
+            aria-hidden="true"
+            tabindex="-1"
+          >
+        </div>
         <button id="hint-toggle" class="icon-btn" type="button" title="Toggle flick hint">Hint</button>
         <button id="skip-btn" class="icon-btn" type="button" title="Skip kana">Skip</button>
       </div>
