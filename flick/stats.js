@@ -1,4 +1,5 @@
 // Local offline stats engine (localStorage) for Flick Kana PWA.
+import { PROGRESSIVE_STAGES } from './kana.js';
 
 export const STORAGE_KEY = 'flick_kana_stats_v1';
 const BLOCK_SIZE = 20;
@@ -7,6 +8,8 @@ const MAX_REACTION_MS = 8000; // Clamp pauses (e.g., setting phone down)
 const MIN_REACTION_MS = 80;
 
 export const DEFAULT_SETTINGS = {
+  mode: 'progressive', // 'progressive' | 'custom'
+  unlockedStage: 1,    // 1..PROGRESSIVE_STAGES.length
   categories: ['basic', 'dakuten', 'handakuten', 'small'],
   focusWeak: false,
   showHint: 'on-miss', // 'never' | 'on-miss' | 'always'
@@ -43,7 +46,7 @@ export function loadState() {
     if (!raw) return createEmptyState();
     const parsed = JSON.parse(raw);
     const base = createEmptyState();
-    return {
+    const merged = {
       ...base,
       ...parsed,
       perKana: parsed.perKana || {},
@@ -52,6 +55,20 @@ export function loadState() {
       pendingBlock: parsed.pendingBlock || { hits: 0, misses: 0, totalMs: 0 },
       settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
     };
+    // Upgrade existing v1-v3 users smoothly: compute unlockedStage from existing mastery if unset
+    if (!parsed.settings || typeof parsed.settings.unlockedStage !== 'number') {
+      let lv = 1;
+      while (lv < PROGRESSIVE_STAGES.length && getStageProgress(merged, lv).complete) {
+        lv += 1;
+      }
+      merged.settings.unlockedStage = lv;
+    } else {
+      merged.settings.unlockedStage = Math.max(
+        1,
+        Math.min(PROGRESSIVE_STAGES.length, Math.floor(merged.settings.unlockedStage))
+      );
+    }
+    return merged;
   } catch {
     return createEmptyState();
   }
@@ -280,4 +297,73 @@ export function getMasteryLevel(entry) {
   if (meanMs <= 1600 && acc >= 0.78) return 'good';
   if (meanMs <= 2400 && acc >= 0.6) return 'learning';
   return 'slow';
+}
+
+// --- Progressive Unlock Helpers ---
+export function isKanaUnlockMastered(entry) {
+  if (!entry || entry.hits < 3) return false;
+  const meanMs = getMeanMs(entry);
+  const acc = (entry.hits - entry.misses) / entry.hits;
+  return meanMs <= 1800 && acc >= 0.8;
+}
+
+export function getStageProgress(state, level) {
+  const stage = PROGRESSIVE_STAGES[level - 1];
+  if (!stage) return { mastered: 0, required: 0, total: 0, complete: false };
+  const total = stage.items.length;
+  const required = Math.ceil(total * 0.8);
+  let mastered = 0;
+  for (const item of stage.items) {
+    if (isKanaUnlockMastered(state.perKana[item.char])) mastered += 1;
+  }
+  return { mastered, required, total, complete: mastered >= required };
+}
+
+export function getUnlockedPool(state) {
+  const lv = Math.max(1, Math.min(PROGRESSIVE_STAGES.length, state.settings.unlockedStage || 1));
+  const out = [];
+  for (let i = 0; i < lv; i++) {
+    out.push(...PROGRESSIVE_STAGES[i].items);
+  }
+  return out;
+}
+
+export function checkAndAdvanceUnlock(state) {
+  if (state.settings.mode !== 'progressive') return null;
+  const lv = state.settings.unlockedStage || 1;
+  if (lv >= PROGRESSIVE_STAGES.length) return null;
+  const prog = getStageProgress(state, lv);
+  if (prog.complete) {
+    state.settings.unlockedStage = lv + 1;
+    saveState(state);
+    return PROGRESSIVE_STAGES[lv]; // newly unlocked stage (0-indexed = lv)
+  }
+  return null;
+}
+
+export function pickNextProgressiveKana(state, lastChar, focusWeak) {
+  const lv = Math.max(1, Math.min(PROGRESSIVE_STAGES.length, state.settings.unlockedStage || 1));
+  const unlockedPool = getUnlockedPool(state);
+  if (focusWeak) {
+    return pickNextKana(unlockedPool, state, lastChar, true);
+  }
+
+  const frontier = PROGRESSIVE_STAGES[lv - 1].items.filter((i) => i.char !== lastChar);
+  const earlier = lv > 1
+    ? unlockedPool.slice(0, unlockedPool.length - PROGRESSIVE_STAGES[lv - 1].items.length).filter((i) => i.char !== lastChar)
+    : [];
+
+  // 65% frontier (weighted 3x toward unmastered kana), 35% earlier review (weighted by difficulty)
+  const useFrontier = earlier.length === 0 || (frontier.length > 0 && Math.random() < 0.65);
+  if (useFrontier) {
+    const weights = frontier.map((item) => {
+      const e = state.perKana[item.char];
+      if (!e || e.hits === 0) return 4.5;
+      if (!isKanaUnlockMastered(e)) return 3.2;
+      return 1.0;
+    });
+    return weightedPick(frontier, weights);
+  }
+  const weights = earlier.map((item) => getKanaDifficultyScore(state, item.char));
+  return weightedPick(earlier, weights);
 }

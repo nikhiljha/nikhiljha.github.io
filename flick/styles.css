@@ -196,6 +196,58 @@ button {
   color: var(--amber);
 }
 
+.chip.prog.active {
+  background: var(--green-soft);
+  border-color: var(--green);
+  color: var(--green);
+}
+
+/* Progressive unlock strip inside stage */
+.unlock-strip {
+  width: 100%;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.unlock-strip.visible {
+  display: flex;
+}
+
+.unlock-strip.unlocked-flash {
+  color: var(--green);
+}
+
+.unlock-label {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.unlock-bar-track {
+  flex: 1;
+  height: 5px;
+  background: var(--surface-2);
+  border-radius: 999px;
+  overflow: hidden;
+  min-width: 40px;
+}
+
+.unlock-bar-fill {
+  height: 100%;
+  background: var(--green);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.unlock-count {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* Live HUD */
 .live-hud {
   display: grid;
@@ -419,7 +471,8 @@ button {
 .kb-open .hud-val { font-size: 15px; }
 .kb-open .chip { min-height: 30px; padding: 3px 10px; }
 .kb-open .stage { min-height: 76px; padding: 6px 10px; }
-.kb-open .target-kana { font-size: clamp(40px, 11vw, 56px); }
+.kb-open .unlock-strip { font-size: 10px; gap: 6px; margin-top: 1px; }
+.kb-open .target-kana { font-size: clamp(38px, 10.5vw, 52px); }
 .kb-open .upcoming-char { font-size: clamp(20px, 5.5vw, 26px); }
 .kb-open .sub-info { min-height: 16px; font-size: 12px; }
 .kb-open .kana-input,
@@ -433,7 +486,8 @@ button {
   .hud-val { font-size: 15px; }
   .chip { min-height: 30px; padding: 3px 10px; }
   .stage { min-height: 76px; padding: 6px 10px; }
-  .target-kana { font-size: clamp(40px, 11vw, 56px); }
+  .unlock-strip { font-size: 10px; gap: 6px; margin-top: 1px; }
+  .target-kana { font-size: clamp(38px, 10.5vw, 52px); }
   .upcoming-char { font-size: clamp(20px, 5.5vw, 26px); }
   .sub-info { min-height: 16px; font-size: 12px; }
   .kana-input,
@@ -586,6 +640,67 @@ button {
   padding: 11px 14px;
   cursor: pointer;
   margin-top: 12px;
+}
+
+/* Progressive stages card in Stats */
+.stage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stage-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  text-align: left;
+  cursor: pointer;
+}
+
+.stage-item.current {
+  border-color: var(--green);
+  background: linear-gradient(180deg, rgba(52, 211, 153, 0.12), var(--surface-2));
+}
+
+.stage-item.locked {
+  opacity: 0.58;
+}
+
+.stage-item-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.stage-item-kana {
+  font-family: var(--font-jp);
+  font-size: 12px;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-item-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.stage-item.done .stage-item-badge { color: var(--green); }
+.stage-item.current .stage-item-badge { color: var(--green); }
+
+.stage-actions {
+  margin-top: 2px;
 }
 
 /* Heatmap */

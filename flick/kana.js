@@ -156,6 +156,73 @@ export const KANA_LIST = [
 
 export const KANA_BY_CHAR = new Map(KANA_LIST.map((k) => [k.char, k]));
 
+export const PROGRESSIVE_STAGES = [
+  {
+    level: 1,
+    id: 'tap',
+    label: '1-Taps',
+    short: 'あ行〜わ',
+    desc: 'Center tap keys (no flick)',
+    items: KANA_LIST.filter((k) => k.category === 'basic' && k.dir === 'tap'),
+  },
+  {
+    level: 2,
+    id: 'i',
+    label: '← い-col',
+    short: '← い',
+    desc: 'Left flicks (い き し ち に ひ み り を)',
+    items: KANA_LIST.filter((k) => k.category === 'basic' && k.dir === '←'),
+  },
+  {
+    level: 3,
+    id: 'u',
+    label: '↑ う-col',
+    short: '↑ う',
+    desc: 'Up flicks (う く す つ ぬ ふ む ゆ る ん)',
+    items: KANA_LIST.filter((k) => k.category === 'basic' && k.dir === '↑'),
+  },
+  {
+    level: 4,
+    id: 'e',
+    label: '→ え-col',
+    short: '→ え',
+    desc: 'Right flicks (え け せ て ね へ め れ)',
+    items: KANA_LIST.filter((k) => k.category === 'basic' && k.dir === '→'),
+  },
+  {
+    level: 5,
+    id: 'o',
+    label: '↓ お-col',
+    short: '↓ お',
+    desc: 'Down flicks (お こ そ と の ほ も よ ろ)',
+    items: KANA_LIST.filter((k) => k.category === 'basic' && k.dir === '↓'),
+  },
+  {
+    level: 6,
+    id: 'dakuten',
+    label: '゛ Voiced',
+    short: '゛ が〜ゔ',
+    desc: 'Dakuten voiced kana (21)',
+    items: KANA_LIST.filter((k) => k.category === 'dakuten'),
+  },
+  {
+    level: 7,
+    id: 'handakuten',
+    label: '゜ Circle',
+    short: '゜ ぱ〜ぽ',
+    desc: 'Handakuten circle voiced (5)',
+    items: KANA_LIST.filter((k) => k.category === 'handakuten'),
+  },
+  {
+    level: 8,
+    id: 'small',
+    label: '小 Small',
+    short: '小 ぁ〜ゎ',
+    desc: 'Small kana (ぁ〜ぉ, ゃゅょ, っ, ゎ)',
+    items: KANA_LIST.filter((k) => k.category === 'small'),
+  },
+];
+
 export function formatFlickHint(item) {
   const step1 = item.dir === 'tap' ? `Tap 「${item.key}」` : `Flick 「${item.key}」 ${item.dir}`;
   if (!item.mod) return step1;

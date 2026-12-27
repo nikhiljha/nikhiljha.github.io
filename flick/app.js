@@ -1,4 +1,4 @@
-import { CATEGORIES, KANA_LIST, formatFlickHint } from './kana.js';
+import { CATEGORIES, KANA_LIST, PROGRESSIVE_STAGES, formatFlickHint } from './kana.js';
 import {
   STORAGE_KEY,
   loadState,
@@ -9,6 +9,10 @@ import {
   getMeanMs,
   getOverallSummary,
   pickNextKana,
+  pickNextProgressiveKana,
+  getStageProgress,
+  getUnlockedPool,
+  checkAndAdvanceUnlock,
   getMasteryLevel,
   getKanaDifficultyScore,
 } from './stats.js';
@@ -28,6 +32,10 @@ const els = {
   stage: document.getElementById('stage'),
   catBadge: document.getElementById('cat-badge'),
   speedPop: document.getElementById('speed-pop'),
+  unlockStrip: document.getElementById('unlock-strip'),
+  unlockLabel: document.getElementById('unlock-label'),
+  unlockBarFill: document.getElementById('unlock-bar-fill'),
+  unlockCount: document.getElementById('unlock-count'),
   targetKana: document.getElementById('target-kana'),
   upcomingKana: document.getElementById('upcoming-kana'),
   subInfo: document.getElementById('sub-info'),
@@ -37,6 +45,9 @@ const els = {
   // Stats view
   statsDays: document.getElementById('stats-days'),
   kpiGrid: document.getElementById('kpi-grid'),
+  progSummary: document.getElementById('prog-summary'),
+  stageList: document.getElementById('stage-list'),
+  unlockNextBtn: document.getElementById('unlock-next-btn'),
   trendChart: document.getElementById('trend-chart'),
   catBreakdown: document.getElementById('cat-breakdown'),
   weakList: document.getElementById('weak-list'),
@@ -106,6 +117,10 @@ window.addEventListener('storage', (e) => {
 
 // --- Pool & Queue ---
 function rebuildPool() {
+  if (state.settings.mode === 'progressive') {
+    pool = getUnlockedPool(state);
+    return;
+  }
   const activeSet = new Set(state.settings.categories);
   pool = KANA_LIST.filter((k) => activeSet.has(k.category));
   if (pool.length === 0) {
@@ -118,7 +133,9 @@ function rebuildPool() {
 function refillQueue() {
   while (queue.length < 4) {
     const prev = queue.length > 0 ? queue[queue.length - 1].char : (currentTarget ? currentTarget.char : null);
-    const next = pickNextKana(pool, state, prev, state.settings.focusWeak);
+    const next = state.settings.mode === 'progressive'
+      ? pickNextProgressiveKana(state, prev, state.settings.focusWeak)
+      : pickNextKana(pool, state, prev, state.settings.focusWeak);
     if (!next) break;
     queue.push(next);
   }
@@ -158,8 +175,58 @@ function resetQueueAndPrompt() {
 }
 
 // --- Rendering Practice ---
+let unlockBannerTimer = null;
+
+function renderUnlockStrip(justUnlockedStage = null) {
+  if (state.settings.mode !== 'progressive') {
+    els.unlockStrip.classList.remove('visible', 'unlocked-flash');
+    return;
+  }
+  els.unlockStrip.classList.add('visible');
+
+  if (justUnlockedStage) {
+    clearTimeout(unlockBannerTimer);
+    els.unlockStrip.classList.add('unlocked-flash');
+    els.unlockLabel.textContent = `Unlocked Lv ${justUnlockedStage.level}: ${justUnlockedStage.label}!`;
+    els.unlockBarFill.style.width = '100%';
+    els.unlockCount.textContent = `+${justUnlockedStage.items.length} kana`;
+    unlockBannerTimer = setTimeout(() => {
+      els.unlockStrip.classList.remove('unlocked-flash');
+      renderUnlockStrip();
+    }, 3200);
+    return;
+  }
+
+  const lv = state.settings.unlockedStage || 1;
+  const stage = PROGRESSIVE_STAGES[lv - 1];
+  const prog = getStageProgress(state, lv);
+  const nextStage = PROGRESSIVE_STAGES[lv] || null;
+  const pct = prog.required > 0 ? Math.min(100, Math.round((prog.mastered / prog.required) * 100)) : 100;
+
+  els.unlockLabel.textContent = `Lv ${lv}/${PROGRESSIVE_STAGES.length} · ${stage.label}`;
+  els.unlockBarFill.style.width = `${pct}%`;
+  els.unlockCount.textContent = nextStage
+    ? `${prog.mastered}/${prog.required} → ${nextStage.short}`
+    : `${prog.mastered}/${prog.total} mastered`;
+}
+
 function renderFilters() {
   els.filterStrip.innerHTML = '';
+
+  const lv = state.settings.unlockedStage || 1;
+  const progBtn = document.createElement('button');
+  progBtn.type = 'button';
+  progBtn.className = `chip prog${state.settings.mode === 'progressive' ? ' active' : ''}`;
+  progBtn.textContent = `Lv ${lv}/${PROGRESSIVE_STAGES.length} Progressive`;
+  progBtn.addEventListener('click', () => {
+    state.settings.mode = 'progressive';
+    saveState(state);
+    renderFilters();
+    resetQueueAndPrompt();
+    renderUnlockStrip();
+    els.kanaInput.focus();
+  });
+  els.filterStrip.appendChild(progBtn);
 
   const weakBtn = document.createElement('button');
   weakBtn.type = 'button';
@@ -175,22 +242,28 @@ function renderFilters() {
   els.filterStrip.appendChild(weakBtn);
 
   for (const cat of CATEGORIES) {
-    const active = state.settings.categories.includes(cat.id);
+    const active = state.settings.mode === 'custom' && state.settings.categories.includes(cat.id);
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `chip${active ? ' active' : ''}`;
     btn.textContent = `${cat.short} ${cat.label}`;
     btn.addEventListener('click', () => {
-      const set = new Set(state.settings.categories);
-      if (set.has(cat.id)) {
-        if (set.size > 1) set.delete(cat.id);
+      if (state.settings.mode !== 'custom') {
+        state.settings.mode = 'custom';
+        state.settings.categories = [cat.id];
       } else {
-        set.add(cat.id);
+        const set = new Set(state.settings.categories);
+        if (set.has(cat.id)) {
+          if (set.size > 1) set.delete(cat.id);
+        } else {
+          set.add(cat.id);
+        }
+        state.settings.categories = Array.from(set);
       }
-      state.settings.categories = Array.from(set);
       saveState(state);
       renderFilters();
       resetQueueAndPrompt();
+      renderUnlockStrip();
       els.kanaInput.focus();
     });
     els.filterStrip.appendChild(btn);
@@ -372,6 +445,16 @@ function handleInput() {
       const { ms } = recordResult(state, currentTarget.char, elapsed, currentHadMiss, currentMissPersisted);
       sessionWindow.push({ ms, clean: !currentHadMiss });
       if (sessionWindow.length > SESSION_WINDOW_SIZE) sessionWindow.shift();
+
+      const unlocked = checkAndAdvanceUnlock(state);
+      if (unlocked) {
+        rebuildPool();
+        queue = [];
+        renderFilters();
+        renderUnlockStrip(unlocked);
+      } else {
+        renderUnlockStrip();
+      }
 
       els.speedPop.textContent = `${ms}ms`;
       flashStage('flash-ok');
@@ -588,6 +671,50 @@ function renderStatsView() {
 
   renderTrendChart(state.blocks);
 
+  // Progressive unlock stages card
+  const curLv = state.settings.unlockedStage || 1;
+  const unlockedCount = getUnlockedPool(state).length;
+  els.progSummary.textContent = `Lv ${curLv}/${PROGRESSIVE_STAGES.length} · ${unlockedCount}/82 kana`;
+  els.stageList.innerHTML = '';
+  for (const stg of PROGRESSIVE_STAGES) {
+    const p = getStageProgress(state, stg.level);
+    const isUnlocked = stg.level <= curLv;
+    const isCurrent = stg.level === curLv;
+    const isDone = stg.level < curLv || p.complete;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `stage-item${isCurrent ? ' current' : ''}${isDone ? ' done' : ''}${!isUnlocked ? ' locked' : ''}`;
+    const badge = isDone
+      ? `✓ ${p.mastered}/${p.total}`
+      : isCurrent
+        ? `${p.mastered}/${p.required} to unlock next`
+        : 'Locked';
+    btn.innerHTML = `
+      <div class="stage-item-top">
+        <span>Lv ${stg.level} · ${stg.label}</span>
+        <span class="stage-item-badge">${badge}</span>
+      </div>
+      <div class="stage-item-kana">${stg.items.map((k) => k.char).join(' ')}</div>
+    `;
+    btn.addEventListener('click', () => {
+      state.settings.mode = 'progressive';
+      state.settings.unlockedStage = stg.level;
+      saveState(state);
+      renderFilters();
+      resetQueueAndPrompt();
+      renderUnlockStrip();
+      renderStatsView();
+    });
+    els.stageList.appendChild(btn);
+  }
+  if (curLv >= PROGRESSIVE_STAGES.length) {
+    els.unlockNextBtn.style.display = 'none';
+  } else {
+    els.unlockNextBtn.style.display = '';
+    const nextStg = PROGRESSIVE_STAGES[curLv];
+    els.unlockNextBtn.textContent = `Unlock Lv ${nextStg.level}: ${nextStg.label}`;
+  }
+
   // Category breakdown
   els.catBreakdown.innerHTML = '';
   for (const cat of CATEGORIES) {
@@ -617,10 +744,10 @@ function renderStatsView() {
     els.catBreakdown.appendChild(row);
   }
 
-  // Slowest / Weakest kana — aligned with currently enabled categories
-  const activeSet = new Set(state.settings.categories);
+  // Slowest / Weakest kana — aligned with currently active pool (progressive unlocked or custom categories)
+  const activePoolChars = new Set(pool.map((k) => k.char));
   const practiced = KANA_LIST
-    .filter((k) => activeSet.has(k.category) && state.perKana[k.char] && (state.perKana[k.char].hits > 0 || state.perKana[k.char].misses > 0))
+    .filter((k) => activePoolChars.has(k.char) && state.perKana[k.char] && (state.perKana[k.char].hits > 0 || state.perKana[k.char].misses > 0))
     .map((k) => ({
       item: k,
       stats: state.perKana[k.char],
@@ -648,8 +775,8 @@ function renderStatsView() {
     }
   }
 
-  // Heatmap (all 82 hiragana, plus punct if enabled)
-  const showPunct = activeSet.has('punct');
+  // Heatmap (all 82 hiragana, plus punct if enabled in custom mode)
+  const showPunct = state.settings.mode === 'custom' && state.settings.categories.includes('punct');
   const mapItems = KANA_LIST.filter((k) => showPunct || k.category !== 'punct');
   els.heatmapGrid.innerHTML = '';
   for (const item of mapItems) {
@@ -695,6 +822,19 @@ els.navTabs.forEach((tab) => {
   tab.addEventListener('click', () => switchView(tab.dataset.view));
 });
 
+els.unlockNextBtn.addEventListener('click', () => {
+  const lv = state.settings.unlockedStage || 1;
+  if (lv < PROGRESSIVE_STAGES.length) {
+    state.settings.mode = 'progressive';
+    state.settings.unlockedStage = lv + 1;
+    saveState(state);
+    renderFilters();
+    resetQueueAndPrompt();
+    renderUnlockStrip();
+    renderStatsView();
+  }
+});
+
 els.drillWeakBtn.addEventListener('click', () => {
   state.settings.focusWeak = true;
   saveState(state);
@@ -717,7 +857,7 @@ els.exportBtn.addEventListener('click', async () => {
 
 els.resetBtn.addEventListener('click', () => {
   if (!confirm('Reset all Flick Kana stats and history?')) return;
-  const keepSettings = { ...state.settings };
+  const keepSettings = { ...state.settings, unlockedStage: 1 };
   const fresh = createEmptyState();
   fresh.settings = keepSettings;
   Object.assign(state, fresh);
@@ -726,6 +866,9 @@ els.resetBtn.addEventListener('click', () => {
   els.hmDetail.classList.remove('visible');
   els.hmDetail.innerHTML = '';
   saveState(state);
+  renderFilters();
+  resetQueueAndPrompt();
+  renderUnlockStrip();
   renderStatsView();
   renderHud();
 });
@@ -798,5 +941,6 @@ if ('serviceWorker' in navigator) {
 renderFilters();
 renderHintButton();
 resetQueueAndPrompt();
+renderUnlockStrip();
 renderHud();
 updateOfflinePill();

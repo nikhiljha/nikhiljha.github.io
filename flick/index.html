@@ -54,6 +54,12 @@
           <span id="speed-pop" class="speed-pop"></span>
         </div>
 
+        <div id="unlock-strip" class="unlock-strip" aria-live="polite">
+          <span id="unlock-label" class="unlock-label"></span>
+          <div class="unlock-bar-track"><div id="unlock-bar-fill" class="unlock-bar-fill"></div></div>
+          <span id="unlock-count" class="unlock-count"></span>
+        </div>
+
         <div class="queue-row">
           <div id="target-kana" class="target-kana">あ</div>
           <div id="upcoming-kana" class="upcoming-kana" aria-hidden="true"></div>
@@ -91,6 +97,14 @@
       <div class="card">
         <h2 class="card-title">Overview <span id="stats-days" class="card-sub"></span></h2>
         <div id="kpi-grid" class="kpi-grid"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Progressive Unlock <span id="prog-summary" class="card-sub"></span></h2>
+        <div id="stage-list" class="stage-list"></div>
+        <div class="stage-actions">
+          <button id="unlock-next-btn" class="primary-btn" type="button">Unlock Next Stage</button>
+        </div>
       </div>
 
       <div class="card">
